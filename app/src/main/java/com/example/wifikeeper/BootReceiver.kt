@@ -10,6 +10,8 @@ class BootReceiver : BroadcastReceiver() {
         val prefs = context.getSharedPreferences("wk", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("enabled", false)) return
         val i = Intent(context, KeepAliveService::class.java)
-        if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
+        }
     }
 }

@@ -1,17 +1,25 @@
 package com.example.wifikeeper
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
 
 class MainActivity : Activity() {
     private lateinit var prefs: SharedPreferences
     private lateinit var status: TextView
+    private lateinit var ssidInput: EditText
+    private lateinit var passInput: EditText
+    private lateinit var wpa3Check: CheckBox
 
     // Kept as a field: SharedPreferences holds listeners weakly.
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
@@ -23,23 +31,109 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
         prefs = getSharedPreferences("wk", MODE_PRIVATE)
         status = findViewById(R.id.status)
-        val ssid = findViewById<EditText>(R.id.ssid)
-        val pass = findViewById<EditText>(R.id.pass)
-        ssid.setText(prefs.getString("ssid", ""))
-        pass.setText(prefs.getString("pass", ""))
+        ssidInput = findViewById(R.id.ssid)
+        passInput = findViewById(R.id.pass)
+        wpa3Check = findViewById(R.id.wpa3)
+
+        ssidInput.setText(prefs.getString("ssid", ""))
+        passInput.setText(prefs.getString("pass", ""))
+        wpa3Check.isChecked = prefs.getBoolean("wpa3", false)
 
         findViewById<Button>(R.id.start).setOnClickListener {
-            prefs.edit()
-                .putString("ssid", ssid.text.toString().trim())
-                .putString("pass", pass.text.toString())
-                .putBoolean("enabled", true)
-                .apply()
-            val i = Intent(this, KeepAliveService::class.java)
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+            saveInputs(enabled = true)
+            startKeepAlive(applyConfig = true)
+            requestNeededPermissions()
         }
+
+        findViewById<Button>(R.id.save_tv).setOnClickListener {
+            saveInputs(enabled = prefs.getBoolean("enabled", false))
+            saveHotspotToTvWifi()
+        }
+
         findViewById<Button>(R.id.stop).setOnClickListener {
             prefs.edit().putBoolean("enabled", false).apply()
             stopService(Intent(this, KeepAliveService::class.java))
+        }
+    }
+
+    private fun saveInputs(enabled: Boolean) {
+        prefs.edit()
+            .putString("ssid", ssidInput.text.toString().trim())
+            .putString("pass", passInput.text.toString())
+            .putBoolean("wpa3", wpa3Check.isChecked)
+            .putBoolean("enabled", enabled)
+            .apply()
+    }
+
+    private fun startKeepAlive(applyConfig: Boolean) {
+        val i = Intent(this, KeepAliveService::class.java).apply {
+            if (applyConfig) action = KeepAliveService.ACTION_APPLY_CONFIG
+        }
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+    }
+
+    private fun requestNeededPermissions() {
+        if (Build.VERSION.SDK_INT < 23) return
+        val missing = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            missing += Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            missing += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), REQ_PERMS)
+        }
+    }
+
+    private fun saveHotspotToTvWifi() {
+        val ssid = ssidInput.text.toString().trim()
+        val pass = passInput.text.toString()
+        val wpa3 = wpa3Check.isChecked
+
+        if (ssid.isEmpty()) {
+            status.text = "Enter your hotspot name (SSID) first"
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            val builder = WifiNetworkSuggestion.Builder().setSsid(ssid)
+            if (pass.isNotEmpty()) {
+                if (wpa3) builder.setWpa3Passphrase(pass) else builder.setWpa2Passphrase(pass)
+            }
+            val addIntent = Intent(Settings.ACTION_WIFI_ADD_NETWORKS).apply {
+                putParcelableArrayListExtra(Settings.EXTRA_WIFI_NETWORK_LIST, arrayListOf(builder.build()))
+            }
+            if (addIntent.resolveActivity(packageManager) != null) {
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(addIntent, REQ_ADD_WIFI)
+                    return
+                }
+            }
+        }
+        runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_PERMS && prefs.getBoolean("enabled", false)) {
+            startKeepAlive(applyConfig = true)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_ADD_WIFI) {
+            if (resultCode == RESULT_OK) {
+                status.text = "Hotspot saved to TV Wi-Fi Settings"
+                if (prefs.getBoolean("enabled", false)) startKeepAlive(applyConfig = true)
+            } else {
+                status.text = "TV Wi-Fi save canceled"
+            }
         }
     }
 
@@ -52,5 +146,10 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    companion object {
+        private const val REQ_PERMS = 101
+        private const val REQ_ADD_WIFI = 102
     }
 }
