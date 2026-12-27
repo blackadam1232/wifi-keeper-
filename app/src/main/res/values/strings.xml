@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="shortcut_service_label">Wi-Fi Keeper Shortcut</string>
-    <string name="shortcut_service_desc">Lets your chosen TV remote button open Wi-Fi settings over any running app.</string>
+    <string name="app_name">Wi-Fi Keeper</string>
 </resources>

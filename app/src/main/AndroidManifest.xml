@@ -22,9 +22,6 @@
     <queries>
         <package android:name="com.android.tv.settings" />
         <intent>
-            <action android:name="android.settings.ACCESSIBILITY_SETTINGS" />
-        </intent>
-        <intent>
             <action android:name="android.settings.WIFI_SETTINGS" />
         </intent>
         <intent>
@@ -45,7 +42,7 @@
     </queries>
 
     <application
-        android:label="Wi-Fi Keeper"
+        android:label="@string/app_name"
         android:icon="@drawable/banner"
         android:banner="@drawable/banner"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -65,19 +62,6 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Monitors and maintains the Android TV Wi-Fi hotspot connection and keeps the Wi-Fi radio awake." />
-        </service>
-
-        <service
-            android:name=".WifiShortcutService"
-            android:label="@string/shortcut_service_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service_config" />
         </service>
 
         <receiver android:name=".BootReceiver" android:exported="true">

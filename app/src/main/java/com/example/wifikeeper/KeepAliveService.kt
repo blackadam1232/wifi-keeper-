@@ -597,7 +597,7 @@ class KeepAliveService : Service() {
         val wifiPi = PendingIntent.getActivity(
             this,
             0,
-            WifiShortcutService.buildWifiSettingsIntent(this),
+            TvIntents.buildWifiSettingsIntent(this),
             piFlags
         )
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CH) else Notification.Builder(this)
