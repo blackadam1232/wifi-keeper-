@@ -1,14 +1,19 @@
 package com.example.wifikeeper
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
+import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -20,6 +25,7 @@ class MainActivity : Activity() {
     private lateinit var ssidInput: EditText
     private lateinit var passInput: EditText
     private lateinit var wpa3Check: CheckBox
+    private lateinit var batteryBtn: Button
 
     // Kept as a field: SharedPreferences holds listeners weakly.
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
@@ -34,6 +40,7 @@ class MainActivity : Activity() {
         ssidInput = findViewById(R.id.ssid)
         passInput = findViewById(R.id.pass)
         wpa3Check = findViewById(R.id.wpa3)
+        batteryBtn = findViewById(R.id.battery_opt)
 
         ssidInput.setText(prefs.getString("ssid", ""))
         passInput.setText(prefs.getString("pass", ""))
@@ -49,6 +56,8 @@ class MainActivity : Activity() {
             saveInputs(enabled = prefs.getBoolean("enabled", false))
             saveHotspotToTvWifi()
         }
+
+        batteryBtn.setOnClickListener { requestBatteryExemption() }
 
         findViewById<Button>(R.id.stop).setOnClickListener {
             prefs.edit().putBoolean("enabled", false).apply()
@@ -85,6 +94,37 @@ class MainActivity : Activity() {
         }
         if (missing.isNotEmpty()) {
             requestPermissions(missing.toTypedArray(), REQ_PERMS)
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestBatteryExemption() {
+        if (Build.VERSION.SDK_INT < 23) return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            status.text = "Always Run is already enabled"
+            return
+        }
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        if (intent.resolveActivity(packageManager) != null) {
+            val launched = runCatching { startActivity(intent) }.isSuccess
+            if (launched) return
+        }
+        runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+    }
+
+    private fun updateBatteryButton() {
+        if (Build.VERSION.SDK_INT < 23) {
+            batteryBtn.visibility = View.GONE
+            return
+        }
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        batteryBtn.text = if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            "Always Run: ON"
+        } else {
+            "Allow Always Run"
         }
     }
 
@@ -139,8 +179,12 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        updateBatteryButton()
         status.text = prefs.getString("status", "Not running")
         prefs.registerOnSharedPreferenceChangeListener(listener)
+        if (prefs.getBoolean("enabled", false)) {
+            startKeepAlive(applyConfig = false)
+        }
     }
 
     override fun onPause() {

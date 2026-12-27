@@ -1,5 +1,6 @@
 package com.example.wifikeeper
 
+import android.Manifest
 import android.annotation.TargetApi
 import android.app.Notification
 import android.app.NotificationChannel
@@ -9,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -23,8 +25,11 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
-import java.net.InetSocketAddress
-import java.net.Socket
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,8 +42,8 @@ class KeepAliveService : Service() {
 
     private lateinit var wifi: WifiManager
     private lateinit var cm: ConnectivityManager
-    private val locks = mutableListOf<WifiManager.WifiLock>()
-    private var cpu: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var cpuLock: PowerManager.WakeLock? = null
     private var exec: ScheduledExecutorService? = null
     private val prefs by lazy { getSharedPreferences("wk", MODE_PRIVATE) }
 
@@ -53,9 +58,6 @@ class KeepAliveService : Service() {
     private var lastSuggestion: WifiNetworkSuggestion? = null
     private var configNote: String? = null
     private var lastConnectAttemptMs = 0L
-    private var firstSeenVisibleMs = 0L
-    private var lastSuggestionRefreshMs = 0L
-    private var lastReportNoInternetMs = 0L
     private val scanTimestamps = ArrayDeque<Long>()
 
     private data class WifiStatus(
@@ -94,6 +96,7 @@ class KeepAliveService : Service() {
                         post { applyConfigAndWatch(forceScan = true) }
                     } else if (state == WifiManager.WIFI_STATE_DISABLED) {
                         post {
+                            releaseWifiLock()
                             say("Wi-Fi turned off")
                             if (Build.VERSION.SDK_INT < 29) {
                                 @Suppress("DEPRECATION")
@@ -103,7 +106,9 @@ class KeepAliveService : Service() {
                     }
                 }
                 WifiManager.NETWORK_STATE_CHANGED_ACTION,
-                Intent.ACTION_SCREEN_ON -> post { applyConfigAndWatch(forceScan = intent.action == Intent.ACTION_SCREEN_ON) }
+                Intent.ACTION_SCREEN_ON -> post {
+                    applyConfigAndWatch(forceScan = intent.action == Intent.ACTION_SCREEN_ON)
+                }
             }
         }
     }
@@ -140,15 +145,13 @@ class KeepAliveService : Service() {
     @Suppress("DEPRECATION")
     private fun start() {
         started = true
-        // Keep the Wi-Fi radio and CPU awake so the hotspot link isn't throttled.
-        locks += wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "wk:hp")
-        if (Build.VERSION.SDK_INT >= 29) {
-            locks += wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "wk:ll")
-        }
-        locks.forEach { it.setReferenceCounted(false); it.acquire() }
-        cpu = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+        cpuLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wk:cpu")
             .apply { setReferenceCounted(false); acquire() }
+
+        wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "wk:hp").apply {
+            setReferenceCounted(false)
+        }
 
         cm.registerNetworkCallback(
             NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
@@ -171,7 +174,19 @@ class KeepAliveService : Service() {
 
         exec = Executors.newSingleThreadScheduledExecutor().also {
             it.execute { applyConfigAndWatch(forceScan = true) }
-            it.scheduleWithFixedDelay({ tick() }, 5, 5, TimeUnit.SECONDS)
+            it.scheduleWithFixedDelay({ tick() }, 3, KEEP_ALIVE_SEC, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun acquireWifiLock() {
+        runCatching {
+            wifiLock?.let { if (!it.isHeld) it.acquire() }
+        }
+    }
+
+    private fun releaseWifiLock() {
+        runCatching {
+            wifiLock?.let { if (it.isHeld) it.release() }
         }
     }
 
@@ -193,7 +208,7 @@ class KeepAliveService : Service() {
         post {
             wifiNetwork = network
             failures = 0
-            firstSeenVisibleMs = 0L
+            acquireWifiLock()
             tick()
         }
     }
@@ -213,12 +228,18 @@ class KeepAliveService : Service() {
 
     private fun handleNetworkLost(network: Network) {
         post {
-            if (wifiNetwork == network) {
+            // Ignore stale network teardown if another Wi-Fi network is already active.
+            val active = findActiveWifiNetwork()
+            if (active != null && active != network) {
+                wifiNetwork = active
+                return@post
+            }
+            if (wifiNetwork == network || active == null) {
                 wifiNetwork = null
                 callbackWifiInfo = null
             }
             failures = 0
-            firstSeenVisibleMs = 0L
+            releaseWifiLock()
             say("Wi-Fi lost — watching for hotspot...")
             applyConfigAndWatch(forceScan = true)
         }
@@ -226,39 +247,41 @@ class KeepAliveService : Service() {
 
     private fun applyConfigAndWatch(forceScan: Boolean) {
         val (ssid, pass, wpa3) = readConfig()
-        ensureNetworkConfigured(ssid, pass, wpa3, forceRefresh = false)
+        ensureNetworkConfigured(ssid, pass, wpa3)
         val status = currentWifiStatus()
         if (!status.connected || isWrongSsid(ssid, status)) {
+            releaseWifiLock()
             maybeStartScan(forceImmediate = forceScan)
-            checkVisibleHotspotAndConnect(ssid, pass, wpa3)
+            checkVisibleHotspotAndConnect(ssid, pass)
         } else {
+            acquireWifiLock()
             tick()
         }
     }
 
     private fun onScanResultsAvailable() {
-        val (ssid, pass, wpa3) = readConfig()
+        val (ssid, pass, _) = readConfig()
         val status = currentWifiStatus()
         if (!status.connected || isWrongSsid(ssid, status)) {
-            checkVisibleHotspotAndConnect(ssid, pass, wpa3)
+            checkVisibleHotspotAndConnect(ssid, pass)
         }
     }
 
     private fun tick() {
         try {
             val (ssid, pass, wpa3) = readConfig()
-            ensureNetworkConfigured(ssid, pass, wpa3, forceRefresh = false)
+            ensureNetworkConfigured(ssid, pass, wpa3)
             val status = currentWifiStatus()
 
             if (!status.connected || isWrongSsid(ssid, status)) {
                 failures = 0
+                releaseWifiLock()
                 maybeStartScan(forceImmediate = false)
-                checkVisibleHotspotAndConnect(ssid, pass, wpa3)
+                checkVisibleHotspotAndConnect(ssid, pass)
                 return
             }
 
-            // Wi-Fi is connected to the target hotspot: probe internet without tearing down Wi-Fi.
-            firstSeenVisibleMs = 0L
+            acquireWifiLock()
             val pingMs = probeInternetMs()
             if (pingMs >= 0) {
                 failures = 0
@@ -266,16 +289,8 @@ class KeepAliveService : Service() {
             } else {
                 failures++
                 val label = status.ssid ?: ssid.ifEmpty { "Wi-Fi" }
-                if (failures >= 3) {
-                    val now = SystemClock.elapsedRealtime()
-                    if (Build.VERSION.SDK_INT >= 23 && wifiNetwork != null && now - lastReportNoInternetMs >= 30_000L) {
-                        lastReportNoInternetMs = now
-                        runCatching { cm.reportNetworkConnectivity(wifiNetwork!!, false) }
-                    }
-                    say("Wi-Fi OK ($label), waiting for internet ($failures)")
-                } else {
-                    say("Wi-Fi OK ($label), checking internet ($failures/3)")
-                }
+                // Never call reportNetworkConnectivity(false): keep the Wi-Fi link connected even if mobile data pauses.
+                say("Wi-Fi OK ($label), waiting for internet ($failures)")
             }
         } catch (_: Exception) {
             // never let the scheduled task die
@@ -352,25 +367,56 @@ class KeepAliveService : Service() {
     }
 
     private fun probeInternetMs(): Long {
-        for ((host, port) in listOf("1.1.1.1" to 443, "8.8.8.8" to 53)) {
+        // 1) Lightweight valid UDP DNS query packet (keeps hotspot NAT & Wi-Fi active without port-scan-like TCP RSTs).
+        for (dnsHost in listOf("1.1.1.1", "8.8.8.8")) {
             val start = SystemClock.elapsedRealtime()
             try {
-                Socket().use { it.connect(InetSocketAddress(host, port), 2500) }
-                return (SystemClock.elapsedRealtime() - start).coerceAtLeast(1L)
+                DatagramSocket().use { sock ->
+                    sock.soTimeout = 2500
+                    val addr = InetAddress.getByName(dnsHost)
+                    val out = DatagramPacket(DNS_QUERY_GSTATIC, DNS_QUERY_GSTATIC.size, addr, 53)
+                    sock.send(out)
+                    val buf = ByteArray(256)
+                    val resp = DatagramPacket(buf, buf.size)
+                    sock.receive(resp)
+                    if (resp.length >= 12) {
+                        return (SystemClock.elapsedRealtime() - start).coerceAtLeast(1L)
+                    }
+                }
             } catch (_: Exception) {
-                // try next host
+                // try next resolver or HTTPS fallback
             }
         }
-        return -1L
+        // 2) HTTPS fallback in case direct UDP 53 is blocked by carrier.
+        val start = SystemClock.elapsedRealtime()
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("https://connectivitycheck.gstatic.com/generate_204").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 2500
+                readTimeout = 2500
+                useCaches = false
+                instanceFollowRedirects = false
+                setRequestProperty("Connection", "close")
+            }
+            if (conn.responseCode in 200..299) {
+                (SystemClock.elapsedRealtime() - start).coerceAtLeast(1L)
+            } else {
+                -1L
+            }
+        } catch (_: Exception) {
+            -1L
+        } finally {
+            conn?.disconnect()
+        }
     }
 
-    private fun ensureNetworkConfigured(ssid: String, pass: String, wpa3: Boolean, forceRefresh: Boolean) {
+    private fun ensureNetworkConfigured(ssid: String, pass: String, wpa3: Boolean) {
         if (ssid.isEmpty()) {
             configNote = null
             return
         }
         val key = "$ssid\u0000$pass\u0000$wpa3"
-        if (!forceRefresh && key == lastConfigKey) return
+        if (key == lastConfigKey) return
 
         if (Build.VERSION.SDK_INT >= 29) {
             registerSuggestion(ssid, pass, wpa3, key)
@@ -405,10 +451,10 @@ class KeepAliveService : Service() {
             WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_APP_DISALLOWED -> {
                 lastSuggestion = suggestion
                 lastConfigKey = key
-                configNote = "Use 'Save to TV Wi-Fi' (suggestions blocked)"
+                configNote = "Tap 'Save to TV Wi-Fi' once"
             }
             else -> {
-                configNote = "Wi-Fi suggestion err $status"
+                configNote = "Suggestion err $status"
             }
         }
     }
@@ -447,9 +493,13 @@ class KeepAliveService : Service() {
         return netId
     }
 
+    private fun hasLocationPermission(): Boolean =
+        Build.VERSION.SDK_INT < 23 ||
+            checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
     @Suppress("DEPRECATION")
     private fun maybeStartScan(forceImmediate: Boolean) {
-        if (!wifi.isWifiEnabled) return
+        if (!wifi.isWifiEnabled || !hasLocationPermission()) return
         val now = SystemClock.elapsedRealtime()
         while (scanTimestamps.isNotEmpty() && now - scanTimestamps.first() > SCAN_WINDOW_MS) {
             scanTimestamps.removeFirst()
@@ -462,13 +512,12 @@ class KeepAliveService : Service() {
             if (wifi.startScan()) {
                 scanTimestamps.addLast(now)
             }
-            if (configNote == MSG_LOCATION_SCAN) configNote = null
         } catch (_: SecurityException) {
-            configNote = MSG_LOCATION_SCAN
+            // Android 11+ restricts background startScan unless in foreground; passive scan receiver still works.
         }
     }
 
-    private fun checkVisibleHotspotAndConnect(ssid: String, pass: String, wpa3: Boolean) {
+    private fun checkVisibleHotspotAndConnect(ssid: String, pass: String) {
         if (!wifi.isWifiEnabled) {
             if (Build.VERSION.SDK_INT < 29) {
                 @Suppress("DEPRECATION")
@@ -495,42 +544,32 @@ class KeepAliveService : Service() {
         val now = SystemClock.elapsedRealtime()
 
         if (match != null) {
-            if (firstSeenVisibleMs == 0L) firstSeenVisibleMs = now
             say("Hotspot \"$ssid\" found (${match.level} dBm) — connecting...")
-
-            if (Build.VERSION.SDK_INT < 29) {
-                if (now - lastConnectAttemptMs >= CONNECT_RETRY_MS) {
-                    lastConnectAttemptMs = now
-                    val netId = ensureLegacyWifiConfig(ssid, pass)
-                    @Suppress("DEPRECATION")
-                    if (netId != -1) {
-                        wifi.enableNetwork(netId, true)
-                    }
-                    @Suppress("DEPRECATION")
-                    wifi.reconnect()
-                }
-            } else {
-                // Keep suggestion intact during handshake; only refresh if stuck visible >25s without connecting.
-                if (now - firstSeenVisibleMs >= 25_000L && now - lastSuggestionRefreshMs >= 45_000L) {
-                    lastSuggestionRefreshMs = now
-                    ensureNetworkConfigured(ssid, pass, wpa3, forceRefresh = true)
-                }
+            if (Build.VERSION.SDK_INT < 29 && now - lastConnectAttemptMs >= CONNECT_RETRY_MS) {
+                lastConnectAttemptMs = now
+                val netId = ensureLegacyWifiConfig(ssid, pass)
+                @Suppress("DEPRECATION")
+                if (netId != -1) wifi.enableNetwork(netId, true)
+                @Suppress("DEPRECATION")
+                wifi.reconnect()
             }
         } else {
-            firstSeenVisibleMs = 0L
+            val hint = when {
+                configNote != null -> configNote
+                !hasLocationPermission() -> "Grant Location for faster scan"
+                else -> null
+            }
             val base = "Waiting for \"$ssid\"... (turn on hotspot)"
-            say(if (configNote != null) "$base — $configNote" else base)
+            say(if (hint != null) "$base — $hint" else base)
         }
     }
 
     @Suppress("DEPRECATION")
     private fun findScanMatch(targetSsid: String): ScanResult? {
+        if (!hasLocationPermission()) return null
         val results = try {
-            wifi.scanResults.also {
-                if (configNote == MSG_LOCATION_SCAN) configNote = null
-            }
+            wifi.scanResults
         } catch (_: SecurityException) {
-            configNote = MSG_LOCATION_SCAN
             return null
         } catch (_: Exception) {
             return null
@@ -569,10 +608,10 @@ class KeepAliveService : Service() {
             runCatching { cm.unregisterNetworkCallback(callback) }
             callbackRegistered = false
         }
-        locks.forEach { if (it.isHeld) it.release() }
-        locks.clear()
-        cpu?.let { if (it.isHeld) it.release() }
-        cpu = null
+        releaseWifiLock()
+        wifiLock = null
+        cpuLock?.let { if (it.isHeld) it.release() }
+        cpuLock = null
         prefs.edit().putString("status", "Stopped").apply()
         super.onDestroy()
     }
@@ -580,10 +619,19 @@ class KeepAliveService : Service() {
     companion object {
         const val CH = "wifikeeper"
         const val ACTION_APPLY_CONFIG = "com.example.wifikeeper.APPLY_CONFIG"
+        private const val KEEP_ALIVE_SEC = 10L
         private const val SCAN_WINDOW_MS = 125_000L
         private const val SCAN_GAP_MS = 31_000L
         private const val MAX_SCANS_IN_WINDOW = 4
         private const val CONNECT_RETRY_MS = 10_000L
-        private const val MSG_LOCATION_SCAN = "Grant Location permission for fast scan"
+
+        // Standard 29-byte DNS A-query for gstatic.com.
+        private val DNS_QUERY_GSTATIC = byteArrayOf(
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x07, 'g'.code.toByte(), 's'.code.toByte(), 't'.code.toByte(), 'a'.code.toByte(),
+            't'.code.toByte(), 'i'.code.toByte(), 'c'.code.toByte(),
+            0x03, 'c'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
+            0x00, 0x00, 0x01, 0x00, 0x01
+        )
     }
 }
