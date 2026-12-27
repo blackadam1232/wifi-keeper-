@@ -1,8 +1,10 @@
 package com.example.wifikeeper
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -13,7 +15,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.View
+import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -26,10 +30,16 @@ class MainActivity : Activity() {
     private lateinit var passInput: EditText
     private lateinit var wpa3Check: CheckBox
     private lateinit var batteryBtn: Button
+    private lateinit var pickKeyBtn: Button
+    private lateinit var shortcutBtn: Button
+
+    private var capturingKey = false
 
     // Kept as a field: SharedPreferences holds listeners weakly.
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
-        if (key == "status") runOnUiThread { status.text = p.getString("status", "") }
+        if (key == "status" && !capturingKey) {
+            runOnUiThread { status.text = p.getString("status", "") }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,28 +51,139 @@ class MainActivity : Activity() {
         passInput = findViewById(R.id.pass)
         wpa3Check = findViewById(R.id.wpa3)
         batteryBtn = findViewById(R.id.battery_opt)
+        pickKeyBtn = findViewById(R.id.pick_key)
+        shortcutBtn = findViewById(R.id.enable_shortcut)
+
+        val version = runCatching {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull()
+        if (!version.isNullOrEmpty()) {
+            findViewById<TextView>(R.id.title).text = "Wi-Fi Keeper v$version"
+        }
 
         ssidInput.setText(prefs.getString("ssid", ""))
         passInput.setText(prefs.getString("pass", ""))
         wpa3Check.isChecked = prefs.getBoolean("wpa3", false)
 
         findViewById<Button>(R.id.start).setOnClickListener {
+            setKeyCapture(false)
             saveInputs(enabled = true)
             startKeepAlive(applyConfig = true)
             requestNeededPermissions()
         }
 
         findViewById<Button>(R.id.save_tv).setOnClickListener {
+            setKeyCapture(false)
             saveInputs(enabled = prefs.getBoolean("enabled", false))
             saveHotspotToTvWifi()
         }
 
-        batteryBtn.setOnClickListener { requestBatteryExemption() }
+        batteryBtn.setOnClickListener {
+            setKeyCapture(false)
+            requestBatteryExemption()
+        }
+
+        pickKeyBtn.setOnClickListener {
+            setKeyCapture(!capturingKey)
+        }
+
+        shortcutBtn.setOnClickListener {
+            setKeyCapture(false)
+            openAccessibilitySettings()
+        }
 
         findViewById<Button>(R.id.stop).setOnClickListener {
+            setKeyCapture(false)
             prefs.edit().putBoolean("enabled", false).apply()
             stopService(Intent(this, KeepAliveService::class.java))
         }
+    }
+
+    private fun setKeyCapture(active: Boolean) {
+        capturingKey = active
+        WifiShortcutService.pauseForKeyCapture = active
+        if (active) {
+            pickKeyBtn.text = "Press remote key..."
+            status.text = "Press any spare remote button (Info/Menu/Blue/Mute), OK to toggle 1x/2x, or Back to cancel"
+        } else {
+            updateShortcutButtons()
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!capturingKey) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_UP) return true
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) return true
+
+        when (val code = event.keyCode) {
+            KeyEvent.KEYCODE_BACK -> {
+                setKeyCapture(false)
+                status.text = prefs.getString("status", "Shortcut unchanged")
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_ENTER -> {
+                val curDouble = prefs.getBoolean(WifiShortcutService.PREF_SHORTCUT_DOUBLE, true)
+                prefs.edit().putBoolean(WifiShortcutService.PREF_SHORTCUT_DOUBLE, !curDouble).apply()
+                setKeyCapture(false)
+                status.text = "Remote shortcut updated: ${formatShortcutLabel()}"
+                return true
+            }
+            else -> {
+                if (WifiShortcutService.isBlockedSystemKey(code)) {
+                    status.text = "Can't use D-Pad/Back/Home/Power — press Info, Menu, Color, Mute, etc."
+                    return true
+                }
+                val preferDouble = code == KeyEvent.KEYCODE_VOLUME_MUTE ||
+                    code == KeyEvent.KEYCODE_MUTE ||
+                    code == KeyEvent.KEYCODE_VOLUME_UP ||
+                    code == KeyEvent.KEYCODE_VOLUME_DOWN
+                prefs.edit()
+                    .putInt(WifiShortcutService.PREF_SHORTCUT_KEY, code)
+                    .putBoolean(WifiShortcutService.PREF_SHORTCUT_DOUBLE, preferDouble)
+                    .apply()
+                setKeyCapture(false)
+                status.text = "Saved shortcut: ${formatShortcutLabel()}"
+                return true
+            }
+        }
+    }
+
+    private fun formatShortcutLabel(): String {
+        val code = prefs.getInt(WifiShortcutService.PREF_SHORTCUT_KEY, WifiShortcutService.DEFAULT_SHORTCUT_KEY)
+        val dbl = prefs.getBoolean(WifiShortcutService.PREF_SHORTCUT_DOUBLE, true)
+        val name = KeyEvent.keyCodeToString(code)
+            .removePrefix("KEYCODE_")
+            .replace("VOLUME_MUTE", "MUTE")
+        return "${if (dbl) "2x" else "1x"} $name"
+    }
+
+    private fun isShortcutEnabled(): Boolean {
+        val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        val target = ComponentName(this, WifiShortcutService::class.java)
+        return am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any { info ->
+            val cn = ComponentName.unflattenFromString(info.id)
+            cn == target || info.resolveInfo?.serviceInfo?.let {
+                it.packageName == packageName && it.name == WifiShortcutService::class.java.name
+            } == true
+        }
+    }
+
+    private fun updateShortcutButtons() {
+        pickKeyBtn.text = "Shortcut: ${formatShortcutLabel()}"
+        shortcutBtn.text = if (isShortcutEnabled()) "Remote Shortcut: ON" else "Remote Shortcut: OFF"
+    }
+
+    private fun openAccessibilitySettings() {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        val target = if (intent.resolveActivity(packageManager) != null) {
+            intent
+        } else {
+            Intent(Settings.ACTION_SETTINGS)
+        }
+        status.text = "Turn on 'Wi-Fi Keeper Shortcut' in Accessibility (Android 13+: Apps -> Wi-Fi Keeper -> Allow restricted settings if blocked)"
+        runCatching { startActivity(target) }
     }
 
     private fun saveInputs(enabled: Boolean) {
@@ -180,7 +301,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         updateBatteryButton()
-        status.text = prefs.getString("status", "Not running")
+        updateShortcutButtons()
+        if (!capturingKey) {
+            status.text = prefs.getString("status", "Not running")
+        }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         if (prefs.getBoolean("enabled", false)) {
             startKeepAlive(applyConfig = false)
@@ -189,6 +313,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        setKeyCapture(false)
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
     }
 

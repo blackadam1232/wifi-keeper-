@@ -5,6 +5,7 @@ import android.annotation.TargetApi
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -588,10 +589,22 @@ class KeepAliveService : Service() {
 
     @Suppress("DEPRECATION")
     private fun notif(text: String): Notification {
+        val piFlags = if (Build.VERSION.SDK_INT >= 23) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val wifiPi = PendingIntent.getActivity(
+            this,
+            0,
+            WifiShortcutService.buildWifiSettingsIntent(this),
+            piFlags
+        )
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CH) else Notification.Builder(this)
         return b.setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("Wi-Fi Keeper")
             .setContentText(text)
+            .setContentIntent(wifiPi)
             .setOngoing(true)
             .build()
     }
