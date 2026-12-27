@@ -1,6 +1,7 @@
 package com.example.wifikeeper
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -74,6 +75,7 @@ class WifiShortcutService : AccessibilityService() {
         const val PREF_SHORTCUT_DOUBLE = "shortcut_double"
         const val DEFAULT_SHORTCUT_KEY = KeyEvent.KEYCODE_VOLUME_MUTE
         private const val DOUBLE_TAP_WINDOW_MS = 450L
+        private const val TV_SETTINGS_PKG = "com.android.tv.settings"
 
         @Volatile
         var pauseForKeyCapture = false
@@ -91,20 +93,52 @@ class WifiShortcutService : AccessibilityService() {
             else -> false
         }
 
-        fun buildWifiSettingsIntent(context: Context): Intent {
-            val pm = context.packageManager
-            val isTv = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-            if (Build.VERSION.SDK_INT >= 29 && !isTv) {
-                val panelIntent = Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (panelIntent.resolveActivity(pm) != null) return panelIntent
+        fun tvSettingsIntent(className: String, newTask: Boolean): Intent =
+            Intent(Intent.ACTION_MAIN).apply {
+                component = ComponentName(TV_SETTINGS_PKG, className)
+                if (newTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            val wifiIntent = Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (wifiIntent.resolveActivity(pm) != null) return wifiIntent
-            return Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        fun buildWifiSettingsIntents(context: Context, newTask: Boolean): List<Intent> {
+            val isTv = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+            val list = mutableListOf<Intent>()
+            if (Build.VERSION.SDK_INT >= 29 && !isTv) {
+                list += Intent(Settings.Panel.ACTION_WIFI).apply {
+                    if (newTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            if (isTv) {
+                list += tvSettingsIntent("$TV_SETTINGS_PKG.connectivity.NetworkActivity", newTask)
+            }
+            list += Intent(Settings.ACTION_WIFI_SETTINGS).apply {
+                if (newTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (isTv) {
+                list += tvSettingsIntent("$TV_SETTINGS_PKG.MainSettings", newTask)
+            }
+            return list
         }
 
-        fun openWifiOverlay(context: Context) {
-            runCatching { context.startActivity(buildWifiSettingsIntent(context)) }
+        fun buildWifiSettingsIntent(context: Context): Intent {
+            val pm = context.packageManager
+            val candidates = buildWifiSettingsIntents(context, newTask = true)
+            return candidates.firstOrNull { it.resolveActivity(pm) != null }
+                ?: Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+
+        fun launchFirstResolvable(context: Context, intents: List<Intent>): Boolean {
+            val pm = context.packageManager
+            for (intent in intents) {
+                if (intent.resolveActivity(pm) != null) {
+                    if (runCatching { context.startActivity(intent) }.isSuccess) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        fun openWifiOverlay(context: Context): Boolean =
+            launchFirstResolvable(context, buildWifiSettingsIntents(context, newTask = true))
     }
 }

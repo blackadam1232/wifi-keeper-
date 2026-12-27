@@ -176,14 +176,22 @@ class MainActivity : Activity() {
     }
 
     private fun openAccessibilitySettings() {
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-        val target = if (intent.resolveActivity(packageManager) != null) {
-            intent
-        } else {
-            Intent(Settings.ACTION_SETTINGS)
+        val tvPkg = "com.android.tv.settings"
+        val isTv = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        val candidates = buildList {
+            if (isTv) {
+                add(WifiShortcutService.tvSettingsIntent("$tvPkg.system.AccessibilityActivity", newTask = false))
+            }
+            add(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            if (isTv) {
+                add(WifiShortcutService.tvSettingsIntent("$tvPkg.MainSettings", newTask = false))
+            }
         }
-        status.text = "Turn on 'Wi-Fi Keeper Shortcut' in Accessibility (Android 13+: Apps -> Wi-Fi Keeper -> Allow restricted settings if blocked)"
-        runCatching { startActivity(target) }
+        if (WifiShortcutService.launchFirstResolvable(this, candidates)) {
+            status.text = "Turn on 'Wi-Fi Keeper Shortcut' in Accessibility (Android 13+: Apps -> Wi-Fi Keeper -> Allow restricted settings if blocked)"
+        } else {
+            status.text = "Open TV Settings -> System / Device Preferences -> Accessibility -> Wi-Fi Keeper Shortcut"
+        }
     }
 
     private fun saveInputs(enabled: Boolean) {
@@ -226,14 +234,16 @@ class MainActivity : Activity() {
             status.text = "Always Run is already enabled"
             return
         }
-        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-            data = Uri.parse("package:$packageName")
+        val candidates = listOf(
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            },
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+            WifiShortcutService.tvSettingsIntent("com.android.tv.settings.MainSettings", newTask = false)
+        )
+        if (!WifiShortcutService.launchFirstResolvable(this, candidates)) {
+            status.text = "Open TV Settings -> Apps -> Special app access -> Energy optimization -> Wi-Fi Keeper"
         }
-        if (intent.resolveActivity(packageManager) != null) {
-            val launched = runCatching { startActivity(intent) }.isSuccess
-            if (launched) return
-        }
-        runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
     }
 
     private fun updateBatteryButton() {
@@ -275,7 +285,9 @@ class MainActivity : Activity() {
                 }
             }
         }
-        runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+        if (!WifiShortcutService.launchFirstResolvable(this, WifiShortcutService.buildWifiSettingsIntents(this, newTask = false))) {
+            status.text = "Open TV Settings -> Network & Internet to save \"$ssid\""
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
