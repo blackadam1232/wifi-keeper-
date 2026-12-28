@@ -27,7 +27,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:inputType="text"
-            android:singleLine="true" />
+            android:singleLine="true"
+            android:nextFocusDown="@+id/pass" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -39,14 +40,18 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:inputType="text"
-            android:singleLine="true" />
+            android:singleLine="true"
+            android:nextFocusUp="@+id/ssid"
+            android:nextFocusDown="@+id/wpa3" />
 
         <CheckBox
             android:id="@+id/wpa3"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="WPA3 hotspot (leave unchecked for WPA2 / Open)" />
+            android:text="WPA3 hotspot (leave unchecked for WPA2 / Open)"
+            android:nextFocusUp="@+id/pass"
+            android:nextFocusDown="@+id/start" />
 
         <LinearLayout
             android:layout_width="wrap_content"
@@ -57,19 +62,29 @@
                 android:id="@+id/start"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Save &amp; Start" />
+                android:text="Save &amp; Start"
+                android:nextFocusUp="@+id/wpa3"
+                android:nextFocusDown="@+id/reconnect_now"
+                android:nextFocusRight="@+id/stop" />
             <Button
                 android:id="@+id/stop"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="12dp"
-                android:text="Stop" />
+                android:text="Stop"
+                android:nextFocusUp="@+id/wpa3"
+                android:nextFocusDown="@+id/scan_now"
+                android:nextFocusLeft="@+id/start"
+                android:nextFocusRight="@+id/open_wifi" />
             <Button
                 android:id="@+id/open_wifi"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="12dp"
-                android:text="Open Wi-Fi" />
+                android:text="Open Wi-Fi"
+                android:nextFocusUp="@+id/wpa3"
+                android:nextFocusDown="@+id/save_tv"
+                android:nextFocusLeft="@+id/stop" />
         </LinearLayout>
 
         <LinearLayout
@@ -78,17 +93,85 @@
             android:layout_marginTop="10dp"
             android:orientation="horizontal">
             <Button
+                android:id="@+id/reconnect_now"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Reconnect now"
+                android:nextFocusUp="@+id/start"
+                android:nextFocusDown="@+id/battery_opt"
+                android:nextFocusRight="@+id/scan_now" />
+            <Button
+                android:id="@+id/scan_now"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:text="Scan now"
+                android:nextFocusUp="@+id/stop"
+                android:nextFocusDown="@+id/probe_interval"
+                android:nextFocusLeft="@+id/reconnect_now"
+                android:nextFocusRight="@+id/save_tv" />
+            <Button
                 android:id="@+id/save_tv"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Save to TV Wi-Fi" />
+                android:layout_marginStart="12dp"
+                android:text="Save to TV Wi-Fi"
+                android:nextFocusUp="@+id/open_wifi"
+                android:nextFocusDown="@+id/lock_mode"
+                android:nextFocusLeft="@+id/scan_now" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="horizontal">
             <Button
                 android:id="@+id/battery_opt"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:text="Allow Always Run"
+                android:nextFocusUp="@+id/reconnect_now"
+                android:nextFocusDown="@+id/lock_always"
+                android:nextFocusRight="@+id/probe_interval" />
+            <Button
+                android:id="@+id/probe_interval"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="12dp"
-                android:text="Allow Always Run" />
+                android:text="Check every 10 s"
+                android:nextFocusUp="@+id/scan_now"
+                android:nextFocusDown="@+id/lock_always"
+                android:nextFocusLeft="@+id/battery_opt"
+                android:nextFocusRight="@+id/lock_mode" />
+            <Button
+                android:id="@+id/lock_mode"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:text="Wi-Fi lock: High performance"
+                android:nextFocusUp="@+id/save_tv"
+                android:nextFocusDown="@+id/lock_always"
+                android:nextFocusLeft="@+id/probe_interval" />
         </LinearLayout>
+
+        <CheckBox
+            android:id="@+id/lock_always"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Hold the Wi-Fi lock all the time (default: only while connected)"
+            android:nextFocusUp="@+id/probe_interval"
+            android:nextFocusDown="@+id/use_suggestion" />
+
+        <CheckBox
+            android:id="@+id/use_suggestion"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Let this app suggest the hotspot to Android (turn off if it is already saved in TV Wi-Fi)"
+            android:nextFocusUp="@+id/lock_always"
+            android:nextFocusDown="@+id/share_log" />
 
         <TextView
             android:id="@+id/status"
@@ -96,5 +179,50 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
             android:textSize="18sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="Event log (newest first)" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+            <Button
+                android:id="@+id/share_log"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Share log"
+                android:nextFocusUp="@+id/use_suggestion"
+                android:nextFocusRight="@+id/save_log" />
+            <Button
+                android:id="@+id/save_log"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:text="Save log file"
+                android:nextFocusUp="@+id/use_suggestion"
+                android:nextFocusLeft="@+id/share_log"
+                android:nextFocusRight="@+id/clear_log" />
+            <Button
+                android:id="@+id/clear_log"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:text="Clear log"
+                android:nextFocusUp="@+id/use_suggestion"
+                android:nextFocusLeft="@+id/save_log" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/log"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:typeface="monospace"
+            android:textSize="12sp" />
     </LinearLayout>
 </ScrollView>

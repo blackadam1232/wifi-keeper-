@@ -11,3 +11,6 @@ local.properties
 *.dex
 .DS_Store
 captures/
+dist/
+*.jks
+*.keystore

@@ -27,18 +27,45 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: Build debug APK
+      # Optional: a persistent signing key, so every new APK installs over the old one.
+      # Without the secrets the build still works and uses a temporary debug key.
+      - name: Prepare signing key
+        env:
+          WK_KEYSTORE_BASE64: ${{ secrets.WK_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$WK_KEYSTORE_BASE64" ]; then
+            printf '%s' "$WK_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/wk.jks"
+            echo "WK_KEYSTORE_FILE=$RUNNER_TEMP/wk.jks" >> "$GITHUB_ENV"
+            echo "Using the persistent signing key."
+          else
+            echo "::warning::Secret WK_KEYSTORE_BASE64 is not set. Using the temporary debug key, so updates need an uninstall first."
+          fi
+
+      - name: Build APKs (modern and compat)
+        env:
+          WK_KEYSTORE_PASSWORD: ${{ secrets.WK_KEYSTORE_PASSWORD }}
+          WK_KEY_ALIAS: ${{ secrets.WK_KEY_ALIAS }}
+          WK_KEY_PASSWORD: ${{ secrets.WK_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
+          mkdir -p dist
           ./gradlew assembleDebug --no-daemon --stacktrace --console=plain
+          cp app/build/outputs/apk/debug/app-debug.apk dist/WifiKeeper-modern.apk
+          ./gradlew assembleDebug -PwkTarget=28 --no-daemon --stacktrace --console=plain
+          cp app/build/outputs/apk/debug/app-debug.apk dist/WifiKeeper-compat.apk
+
+      - name: Show signing certificate
+        continue-on-error: true
+        run: |
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs dist/WifiKeeper-modern.apk | head -3
 
       - uses: actions/upload-artifact@v7
         with:
           name: WifiKeeper-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: dist/*.apk
 
-      - name: Attach APK to release (tags only)
+      - name: Attach APKs to release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: dist/*.apk
